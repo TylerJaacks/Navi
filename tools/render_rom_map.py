@@ -36,7 +36,8 @@ def main() -> int:
         off, = struct.unpack_from("<I", d, index + 4 * t)
         end = struct.unpack_from("<I", d, index + 4 * (t + 1))[0] if t + 1 < nx * ny else len(d)
         px, used = ccrle.decode(d[off:], ts, ts)
-        bad += used + 1 != end - off            # each stored tile has one trailing byte
+        if t + 1 < nx * ny:                     # each stored tile has one trailing byte;
+            bad += used + 1 != end - off        # the last one runs to the file's padding
         tx, ty = t % nx, t // nx
         for r in range(ts):
             o = (ty * ts + r) * w + tx * ts
