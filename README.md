@@ -9,8 +9,8 @@ Without that navi the game does nothing. This project plays the navi's part.
 - `navi/` is the navi emulator, in plain Python with no dependencies. It speaks the
   game's serial protocol, serves map tiles in the game's format, and moves a virtual
   car along a route you draw in a browser.
-- `melonds-patch/` adds the cartridge's Bluetooth chip to the melonDS emulator, so the
-  game can be run and tested on a PC without the cartridge.
+- `melonDS/` is a fork of the melonDS emulator with the cartridge's Bluetooth chip added,
+  so the game can be run and tested on a PC without the cartridge. It is a submodule.
 - `PROTOCOL.md` is everything worked out about the link so far.
 
 The goal is a real DS with the real cartridge pairing to a Raspberry Pi in a car, with
@@ -53,7 +53,7 @@ Not done:
 - Python 3.10 or newer. Nothing to install.
 - Your own dump of *Kuruma de DS* (game code `UZCJ`). Put it in `rom/`, which git
   ignores; the examples below call it `rom/game.nds`.
-- To run the game on a PC: a melonDS build with the patch from this repository.
+- To run the game on a PC: a build of the melonDS fork in `melonDS/`.
 
 ## Quick check without the game running
 
@@ -67,25 +67,21 @@ what the DS would draw to `view.png`. Leave out `--rom` for a test pattern.
 
 ## Build melonDS with the cartridge's Bluetooth chip
 
-melonDS is a submodule in `melonDS/` (a fork, branch `Kuruma_de_DS`). Fetch it and put
-the Bluetooth changes on top:
+melonDS is a submodule in `melonDS/`: a fork with the Bluetooth changes on its
+`Kuruma_de_DS` branch. Fetch it:
 
     git submodule update --init
-    cd melonDS
-    git apply ../melonds-patch/kuruma-bt.patch
-
-The branch is still plain melonDS at commit `068ef39083b4983819ee4ee25c748ff4be59f049`;
-once the changes are committed to it, the `git apply` step goes away.
 
 Then build it as melonDS's own `BUILD.md` describes for your system, for example:
 
+    cd melonDS
     cmake -B build -G Ninja
     cmake --build build
 
-The patch adds `src/NDSCart/BTController.cpp`: the Bluetooth chip on the cartridge's
+The fork adds `src/NDSCart/BTController.cpp`: the Bluetooth chip on the cartridge's
 SPI bus, the 32 MiB save flash inside it, and a virtual navi that carries the game's
-serial link to `navi.server` over TCP. `melonds-patch/bt_test.cpp` is a small standalone
-test for it.
+serial link to `navi.server` over TCP. `tools/kuruma-bt/bt_test.cpp` in the fork is a
+small standalone test for it.
 
 ## Run the game against the navi emulator
 
@@ -201,8 +197,7 @@ The script prints the dump's CRC32; everything here was worked out from `70E0BE3
 | `navi/nitrofs.py` | Reads files out of a ROM dump |
 | `navi/fake_ds.py` | Simulated DS for testing |
 | `navi/pi_agent.py` | Makes a Pi discoverable as a car navi (untested) |
-| `melonDS/` | melonDS, as a submodule |
-| `melonds-patch/` | The melonDS changes, and a standalone test for the chip |
+| `melonDS/` | The melonDS fork with the cartridge's Bluetooth chip, as a submodule |
 | `tools/` | Reverse-engineering helpers, listed above |
 | `rom/` | Your ROM dump goes here; `rom/extracted/` is what `extract_rom.py` writes |
 | `data/` | Everything written while running |
