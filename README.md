@@ -12,6 +12,8 @@ Without that navi the game does nothing. This project plays the navi's part.
 - `melonDS/` is a fork of the melonDS emulator with the cartridge's Bluetooth chip added,
   so the game can be run and tested on a PC without the cartridge. It is a submodule.
 - `PROTOCOL.md` is everything worked out about the link so far.
+- `WIFI.md` is what the game does over Nintendo Wi-Fi Connection (travelling Miis,
+  Nintendo Zone spots), as read from the ROM. None of it is implemented.
 
 The goal is a real DS with the real cartridge pairing to a Raspberry Pi in a car, with
 Android Auto or CarPlay as a later display. That part is not there yet; see Status.
@@ -85,7 +87,16 @@ small standalone test for it.
 
 ## Run the game against the navi emulator
 
-Start the navi emulator first, then melonDS:
+The quick way, once melonDS is built and your ROM is in `rom/`:
+
+    python start.py
+
+It starts the navi emulator with real maps, opens the planner page and starts melonDS
+with the game's save in `data/`. Closing the melonDS window stops both. On Windows
+`start.bat` does the same with a double-click. `--sample-map` uses the cartridge's
+built-in map instead, and `python start.py --help` lists the rest.
+
+By hand, start the navi emulator first, then melonDS:
 
     python -m navi.server --tcp 5500 --rom rom/game.nds --gui 8600
 
@@ -183,7 +194,9 @@ The script prints the dump's CRC32; everything here was worked out from `70E0BE3
 
 | Path | What |
 |---|---|
+| `start.py`, `start.bat` | Start the navi emulator and the game together |
 | `PROTOCOL.md` | The link, message by message, with addresses in the game's code |
+| `WIFI.md` | The game's Wi-Fi Connection side: servers, calls, Nintendo Zone data |
 | `navi/server.py` | Entry point: runs the emulator over TCP (or Bluetooth, untested) |
 | `navi/emulator.py` | Navi behaviour: request in, reply out, periodic status |
 | `navi/mcl.py` | Frame encoder and decoder |
