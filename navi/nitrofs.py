@@ -17,6 +17,22 @@ def walk(rom):
                 s, e = struct.unpack_from('<II', rom, fat_off + fid * 8)
                 yield path + name, s, e; fid += 1
     yield from rd_dir(0xF000, '/')
+GAME_CODE = b'UZCJ'         # Kuruma de DS (Japan)
+
+
+def check_rom(rom_path):
+    """Raise ValueError with a plain message unless this is a Kuruma de DS dump."""
+    try:
+        with open(rom_path, 'rb') as fh:
+            head = fh.read(0x200)
+    except OSError as exc:
+        raise ValueError(f'cannot read the ROM: {exc}') from None
+    if len(head) < 0x200 or head[12:16] != GAME_CODE:
+        found = head[12:16].decode('ascii', 'replace') if len(head) >= 16 else 'nothing'
+        raise ValueError(f'{rom_path} is not a Kuruma de DS (Japan) dump: '
+                         f'game code is {found!r}, expected {GAME_CODE.decode()!r}')
+
+
 def read_file(rom_path, name):
     rom = open(rom_path, 'rb').read()
     for n, s, e in walk(rom):

@@ -200,7 +200,7 @@ animated by the game.
 | `/rommap/RomRouteGuide.bin` | Route polyline: pairs of s32 longitude, latitude |
 
 Decoding `rommap_kyoto.bin` with `navi/ccrle.py` gives a clean street map
-(`re/render_rommap.py`), which is the proof the decoder is right.
+(`tools/render_rom_map.py`), which is the proof the decoder is right.
 
 ## 5a. Still to do
 
@@ -209,7 +209,7 @@ Decoding `rommap_kyoto.bin` with `navi/ccrle.py` gives a clean street map
 - A real map source (the emulator has a test pattern and the cartridge's
   sample map).
 - Which requests the game sends after connecting and in what order — easiest
-  to get from a capture with a real cartridge (`navi-capture.log`).
+  to get from a capture with a real cartridge (`data/capture.log`).
 - Confirm everything against a real cartridge.
 
 ## 5b. Cartridge Bluetooth chip (for emulation)
@@ -286,7 +286,7 @@ Load address `0x02000000` (ARM9), overlay 0 at `0x0214AF20`.
   after the four s8 (0x2F0E) and the fourth s8 (0x2F0F). The second s16 is a map
   generation number: a change makes the map view reload. The second Location is compared
   against a stored value by the route gauge code; it may be the destination.
-- `re/dsmem.py` reads the running melonDS's main RAM (`dsmem.live()`); the navi object is
+- `tools/game_memory.py` reads the running melonDS's main RAM (`game_memory.live()`); the navi object is
   at `[[0x20AE18C]+20]`, its status copy at +3600, speed at +27392, target at +27396.
 - **Send queue**: the game queues outgoing messages 16 deep (`sub_20A687C`) and drops a
   message when the queue is full, then waits on its reply. Anything that stops the DS

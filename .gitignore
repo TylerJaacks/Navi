@@ -1,25 +1,21 @@
 # The game itself and anything extracted from it: copyrighted, never commit.
 *.nds
+/rom/*
+!/rom/.gitkeep
 *.sav
-re/bin/
-re/fs/
-re/out/
-re/*.bin
-re/*.i64
-re/*.id0
-re/*.id1
-re/*.id2
-re/*.nam
-re/*.til
+*.i64
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
 
 # melonDS is its own repository; our changes are in melonds-patch/.
 /melonDS/
 
-# Things the emulator writes while it runs
-/mapcache/
-/save/
-navi-capture.log
-navi-trip*.json
+# Everything written while running: capture log, saved routes, downloaded maps, the game's save
+/data/*
+!/data/.gitkeep
 /view.png
 *.log
 

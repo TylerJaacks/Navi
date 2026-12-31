@@ -42,15 +42,16 @@ Not done:
 ## Requirements
 
 - Python 3.10 or newer. Nothing to install.
-- Your own dump of *Kuruma de DS* (game code `UZCJ`), called `game.nds` below.
+- Your own dump of *Kuruma de DS* (game code `UZCJ`). Put it in `rom/`, which git
+  ignores; the examples below call it `rom/game.nds`.
 - To run the game on a PC: a melonDS build with the patch from this repository.
 
 ## Quick check without the game running
 
     python navi/mcl.py                 # frame codec self-test
     python navi/ccrle.py               # map tile codec self-test
-    python -m navi.server --tcp 5500 --once --rom game.nds
-    python -m navi.fake_ds 5500 --rom game.nds --png view.png    # in a second terminal
+    python -m navi.server --tcp 5500 --once --rom rom/game.nds
+    python -m navi.fake_ds 5500 --rom rom/game.nds --png view.png    # in a second terminal
 
 `navi.fake_ds` is a simulated DS: it runs the same requests the game makes and writes
 what the DS would draw to `view.png`. Leave out `--rom` for a test pattern.
@@ -71,16 +72,16 @@ Then build it as melonDS's own `BUILD.md` describes for your system, for example
 
 The patch adds `src/NDSCart/BTController.cpp`: the Bluetooth chip on the cartridge's
 SPI bus, the 32 MiB save flash inside it, and a virtual navi that carries the game's
-serial link to `navi.server` over TCP. `re/bttest/bt_test.cpp` is a small standalone
+serial link to `navi.server` over TCP. `melonds-patch/bt_test.cpp` is a small standalone
 test for it.
 
 ## Run the game against the navi emulator
 
 Start the navi emulator first, then melonDS:
 
-    python -m navi.server --tcp 5500 --rom game.nds --gui 8600
+    python -m navi.server --tcp 5500 --rom rom/game.nds --gui 8600
 
-    MELONDS_BT_FLASH=save/bt_flash.bin MELONDS_BT_LOG=save/bt_hci.log melonDS/build/melonDS game.nds
+    MELONDS_BT_FLASH=data/bt_flash.bin MELONDS_BT_LOG=data/bt_hci.log melonDS/build/melonDS rom/game.nds
 
 That is a POSIX shell line; in PowerShell set the variables with `$env:NAME = "value"` first.
 
@@ -95,6 +96,13 @@ register the navi (it finds `NSZT-W62G`), set up the car and home, and choose „Å
 from the title menu to drive. If the navi emulator is restarted the game reconnects by
 itself in under a minute.
 
+## Where things are kept
+
+Everything written while running goes in `data/`, which git ignores: the capture log
+(`capture.log`), saved routes (`trip.json`, `trip-osm.json`), downloaded maps
+(`mapcache/`) and, if you point melonDS there as above, the game's save
+(`bt_flash.bin`). Delete the folder to start clean; `--data DIR` puts it elsewhere.
+
 ## Trip planner
 
 `--gui PORT` serves a page at `http://127.0.0.1:PORT/`. Click the map to drop
@@ -104,12 +112,12 @@ The route is remembered between runs.
 
 ## Real maps
 
-    python -m navi.server --tcp 5500 --rom game.nds --osm mapcache --osm-fetch --gui 8600
+    python -m navi.server --tcp 5500 --rom rom/game.nds --osm --osm-fetch --gui 8600
 
-`--osm DIR` draws the map from OpenStreetMap data instead of the cartridge's sample,
+`--osm` draws the map from OpenStreetMap data instead of the cartridge's sample,
 anywhere in the world. With `--osm-fetch`, missing areas (about 4 km squares) are
 downloaded from the public Overpass server as the car or the planner view reaches
-them, and kept in `DIR`; without it only cached areas are drawn. Drawing a route
+them, and kept in `data/mapcache`; without it only cached areas are drawn. Drawing a route
 downloads the areas along it in advance.
 
 The planner then scrolls freely. Its "Go to" box takes `lat, lon` or a place name
@@ -121,6 +129,24 @@ stations, parks, schools, temples and the like.
 
 Both services are free and shared: the emulator spaces its requests out, so a large new
 area fills in slowly. Map data (c) OpenStreetMap contributors, ODbL.
+
+## Reverse engineering
+
+    python tools/extract_rom.py rom/game.nds
+
+unpacks the game into `rom/extracted/` (ignored by git): its programs and overlays in
+`bin/`, the image to load in a disassembler (`kuruma_arm9_ovl0.bin`, ARM little-endian at
+`0x02000000`; the addresses in `PROTOCOL.md` refer to it) and the list of the
+cartridge's files. Add `--files /rommap` (or `/` for everything) to copy files out too.
+The script prints the dump's CRC32; everything here was worked out from `70E0BE36`.
+
+| Tool | Use |
+|---|---|
+| `tools/extract_rom.py` | Unpack code and files from the ROM |
+| `tools/hci_log.py` | Read a melonDS Bluetooth packet log without the save traffic |
+| `tools/game_memory.py` | Read the running game's memory in melonDS (Windows only) |
+| `tools/view_font.py` | Print glyphs from the cartridge's fonts |
+| `tools/render_rom_map.py` | Draw the cartridge's sample map to a PNG; checks the tile codec |
 
 ## Layout
 
@@ -138,8 +164,10 @@ area fills in slowly. Map data (c) OpenStreetMap contributors, ODbL.
 | `navi/nitrofs.py` | Reads files out of a ROM dump |
 | `navi/fake_ds.py` | Simulated DS for testing |
 | `navi/pi_agent.py` | Makes a Pi discoverable as a car navi (untested) |
-| `melonds-patch/` | The melonDS changes |
-| `re/` | Small tools used while reverse engineering (packet log summary, reading the running game's memory on Windows, font and map viewers) |
+| `melonds-patch/` | The melonDS changes, and a standalone test for the chip |
+| `tools/` | Reverse-engineering helpers, listed above |
+| `rom/` | Your ROM dump goes here; `rom/extracted/` is what `extract_rom.py` writes |
+| `data/` | Everything written while running |
 
 ## Licence
 

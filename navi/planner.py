@@ -196,12 +196,6 @@ def _png(w: int, h: int, rgb: bytes) -> bytes:
             + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
-def render_png(source, palette: list[tuple[int, int, int]], x0: int, y0: int, w: int, h: int) -> bytes:
-    px = source.render(x0, y0, w, h)
-    table = [bytes(c) for c in palette]
-    return _png(w, h, b"".join(table[v] for v in px))
-
-
 def default_palette() -> list[tuple[int, int, int]]:
     """Stand-in colours when no ROM is given (indices used by maps.TestPattern)."""
     pal = [(250, 243, 221)] * 256

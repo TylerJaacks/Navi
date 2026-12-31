@@ -11,6 +11,7 @@ cartridge yet.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import select
 import socket
@@ -95,11 +96,15 @@ def main() -> int:
     mode.add_argument("--bt", nargs="?", const="auto", metavar="ADDR")
     mode.add_argument("--tcp", type=int, metavar="PORT")
     ap.add_argument("--channel", type=int)
-    ap.add_argument("--log", default="navi-capture.log")
+    ap.add_argument("--data", metavar="DIR", default="data",
+                    help="folder for everything the emulator writes: the capture log, saved routes\n"
+                         "and downloaded maps (default: data)")
+    ap.add_argument("--log", metavar="FILE", help="capture log (default: DIR/capture.log; '' for none)")
     ap.add_argument("--once", action="store_true", help="exit after one connection")
     ap.add_argument("--rom", metavar="NDS", help="your Kuruma de DS ROM dump: serve its built-in "
                     "sample map and replay its recorded drive instead of the test pattern")
-    ap.add_argument("--osm", metavar="DIR", help="draw real maps from OpenStreetMap data cached in DIR")
+    ap.add_argument("--osm", metavar="CACHE", nargs="?", const="",
+                    help="draw real maps from OpenStreetMap data (cached in DIR/mapcache, or CACHE)")
     ap.add_argument("--osm-fetch", action="store_true",
                     help="with --osm: download missing areas while running (sends the area to the Overpass server)")
     ap.add_argument("--gui", type=int, metavar="PORT", nargs="?", const=8600,
@@ -109,9 +114,19 @@ def main() -> int:
     ap.add_argument("--lat", type=float, help="vehicle latitude in degrees (until GPS is wired in)")
     ap.add_argument("--lon", type=float, help="vehicle longitude in degrees")
     args = ap.parse_args()
+    os.makedirs(args.data, exist_ok=True)
+    if args.log is None:
+        args.log = os.path.join(args.data, "capture.log")
+    if args.osm == "":
+        args.osm = os.path.join(args.data, "mapcache")
     source = drive = None
     start = (geo.deg(args.lat), geo.deg(args.lon)) if args.lat is not None and args.lon is not None else None
     if args.rom:
+        try:
+            nitrofs.check_rom(args.rom)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
         source, drive = maps.RomMap.from_rom(args.rom), maps.load_drive(args.rom)
         print(f"using sample map and {len(drive)} drive samples from the ROM", flush=True)
         # put one copy of the map around the recorded drive, so the seam is out of the way
@@ -147,7 +162,7 @@ def main() -> int:
         origin = ((view.ox, view.oy) if hasattr(view, "ox")
                   else planner.map_window(first[0], first[1], *tile))
         trip.pos = tuple(float(v) for v in geo.to_pixel(*first))
-        trip.load("navi-trip-osm.json" if args.osm else "navi-trip.json")
+        trip.load(os.path.join(args.data, "trip-osm.json" if args.osm else "trip.json"))
         if trip.points and hasattr(view, "prefetch_route"):
             view.prefetch_route(trip.points)
         planner.start(trip, view, palette, origin, tile, args.gui, bounded=not args.osm)

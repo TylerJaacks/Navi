@@ -4,8 +4,10 @@ Data is kept as Overpass JSON files in a cache folder, one per ~4 km cell.
 Rendering is offline and pure Python.  Downloading is opt-in:
 
     python -m navi.osm fetch 35.1709 136.8815 --radius-km 3     # at home, in advance
-    python -m navi.server --bt --osm mapcache                   # offline, cache only
-    python -m navi.server --bt --osm mapcache --osm-fetch       # also download on the go
+    python -m navi.server --tcp 5500 --osm                      # offline, cache only
+    python -m navi.server --tcp 5500 --osm --osm-fetch          # also download on the go
+
+The cache is data/mapcache unless another folder is given.
 
 Downloading sends the area you ask for to the Overpass server.
 Map data (c) OpenStreetMap contributors, ODbL.
@@ -465,7 +467,7 @@ def main() -> int:
     f.add_argument("lat", type=float)
     f.add_argument("lon", type=float)
     f.add_argument("--radius-km", type=float, default=3.0)
-    f.add_argument("--cache", default="mapcache")
+    f.add_argument("--cache", default=os.path.join("data", "mapcache"))
     a = ap.parse_args()
     os.makedirs(a.cache, exist_ok=True)
     x, y = px(a.lat, a.lon)
