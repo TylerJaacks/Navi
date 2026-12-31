@@ -25,6 +25,11 @@ class NaviState:
     heading: int = 0                # degrees, 0..359
     speed: int = 0                  # as in the cartridge's recorded drive (km/h)
     prepared: dict = field(default_factory=dict)   # map index -> world pixel of its top-left
+    probe: dict = field(default_factory=dict)      # status fields forced for experiments
+    map_gen: int = 0        # route and map revision: the DS loads both again when this changes
+    guiding: bool = False   # route guidance is on: the DS then asks for the route (rp)
+    goal: tuple | None = None   # (lat, lon) of the route's end while guiding
+    remaining: int = 0          # metres left to the goal; the DS draws its goal gauge from this
     fix: tuple | None = None    # (lat, lon) last reported to the DS; see NaviEmulator._report
     text1: bytes = b""      # two free-text fields carried by periodic status
     text2: bytes = b""
@@ -40,13 +45,15 @@ def periodic_status(st: NaviState) -> bytes:
     """MCLF_BODY_PERIODICSTATUS_NV (48 bytes) followed by two byte strings."""
     t1, t2 = st.text1[:PS_TEXT_MAX], st.text2[:PS_TEXT_MAX]
     lat, lon = st.fix if st.fix else (st.lat, st.lon)
+    p = lambda name, default=0: int(st.probe.get(name, default))
+    glat, glon = st.goal or (0, 0)          # no destination: zeros
     return (
         location(lat, lon)
-        + u16(0) + u16(st.area_code) + s32(0) + u32(st.heading % 360)
+        + u16(p("u16")) + u16(st.area_code) + s32(p("s32")) + u32(p("left", st.remaining))
         + s16(st.heading % 360) + s16(st.speed)   # the DS reads heading here; speed > 12 means "moving"
-        + s8(0) + s8(0) + s8(0) + s8(0)
-        + s16(0) + s16(0)
-        + location(lat, lon)
+        + s8(p("b0")) + s8(p("b1")) + s8(p("b2", st.guiding)) + s8(p("b3"))
+        + s16(p("s16")) + s16(st.map_gen)
+        + location(p("lat2", glat), p("lon2", glon))
         + s32(len(t1)) + s32(len(t2))
         + t1 + t2
     )
@@ -66,18 +73,23 @@ class NaviEmulator:
     PREPARE_HOLD = 3.0  # longest a prepare-map reply is held back for a map download
 
     def __init__(self, send: Callable[[bytes], None], log: Callable[[str], None] = print,
-                 state: NaviState | None = None, source=None, drive=None, trip=None) -> None:
+                 state: NaviState | None = None, source=None, drive=None, trip=None,
+                 areas=None, sound=None) -> None:
         self._send, self._log = send, log
         self.state = state or NaviState()
         self.source = source or maps.TestPattern()
         self.drive, self._drive_pos = drive or [], 0     # optional recorded positions
         self.trip = trip                # optional planner.Trip: a route drawn in the web page
+        self.sound = sound              # optional audio.Sound: plays what the DS streams
+        self.areas = areas              # optional areas.AreaLookup: municipality under the car
         self._last_tick = time.monotonic()
         self._dec = Decoder()
         self._ps_seq = 0
         self._last_ps = 0.0
         self._last_fix = 0.0
         self._drive_frac = 0.0
+        self._reloads = 0               # times the DS was asked to load its map again
+        self._stale: list[tuple] = []   # areas sent to the DS before their map data arrived
         self._held: list[tuple[Frame, tuple, float]] = []   # prepare replies waiting for map data
 
     # -- wire ---------------------------------------------------------------
@@ -117,6 +129,16 @@ class NaviEmulator:
             if now >= deadline or self.source.ready(*area):
                 self._held.remove(item)
                 self._tx(reply(frame, result_body(0)))
+        if self._stale and all(self.source.ready(*area) for area in self._stale):
+            self._stale.clear()             # what the DS drew blank can now be drawn properly
+            self._reloads += 1
+            self._log("map data arrived: asking the DS to load its map again")
+        route = self.trip.guidance() if self.trip is not None else None
+        st = self.state
+        st.guiding = route is not None
+        st.goal = geo.to_location(*map(round, route[1][-1])) if route else None
+        st.remaining = round(route[2]) if route else 0
+        st.map_gen = (self._reloads + (self.trip.revision if self.trip is not None else 0)) % 0x8000
         if self.state.initialized and now - self._last_ps >= self.PS_INTERVAL:
             self._last_ps = now
             if self.drive and not planned:   # replay the recorded drive at the planner's speed
@@ -128,6 +150,12 @@ class NaviEmulator:
                 st.lat, st.lon, st.heading, speed = self.drive[self._drive_pos]
                 st.speed = round(speed * rate)
             self._report(now)
+            if self.trip is not None and getattr(self.trip, "probe", None) is not None:
+                self.state.probe = self.trip.probe
+            if self.areas is not None:
+                code = self.areas.update(*geo.to_pixel(self.state.lat, self.state.lon))
+                if code:
+                    self.state.area_code = code
             if hasattr(self.source, "prefetch"):
                 self.source.prefetch(*geo.to_pixel(self.state.lat, self.state.lon))
             if self.trip is not None and not planned:
@@ -160,10 +188,26 @@ class NaviEmulator:
         if c == "fi":
             self.state.initialized = False
             return result_body(0)
+        if c == "tp" and self.sound is not None and f.body[:1] == b"\x01":
+            self.sound.start_stream()       # track 1 is the DS's own sound; each line starts afresh
+        if c == "ts" and self.sound is not None and len(f.body) >= 8:
+            self.sound.feed(f.body[8:8 + rd_s32(f.body, 4)])
+            return result_body(0)
         if c == "ns":                       # PLACEHOLDER: result, value, data length, data
             return s8(0) + b"\0\0\0" + s32(0) + s32(0)
         if c == "gs":                       # PLACEHOLDER: entry count, data length, data
             return s8(0) + b"\0\0\0" + s32(0)
+        if c == "rt" and len(f.body) >= 12:  # the game asking the navi to route somewhere
+            lat, lon = rd_s32(f.body, 4), rd_s32(f.body, 8)
+            self._log(f"the game asked for a route (kind {rd_s8(f.body, 0)}, {f.body[1]}) to "
+                      f"{lat / geo.UNITS_PER_DEGREE:.5f}, {lon / geo.UNITS_PER_DEGREE:.5f}; not acted on")
+            return result_body(0)           # PLACEHOLDER: the game takes only 1 as "route set"
+        if c == "rp":                       # tour points: where the car is, then the route ahead
+            route = self.trip.guidance() if self.trip is not None else None
+            start, ahead = route[:2] if route else (geo.to_pixel(self.state.lat, self.state.lon), [])
+            return (location(*geo.to_location(round(start[0]), round(start[1])))
+                    + s16(0) + s16(len(ahead))
+                    + b"".join(location(*geo.to_location(round(x), round(y))) + s32(0) for x, y in ahead))
         if c == "pm":                       # prepare map: index, kind, 2 pad, lat, lon
             idx, lat, lon = rd_s8(f.body, 0), rd_s32(f.body, 4), rd_s32(f.body, 8)
             x, y = geo.to_pixel(lat, lon)
@@ -203,5 +247,8 @@ class NaviEmulator:
         if not (0 < w <= 1024 and 0 < h <= 1024 and w * h <= 0x4000):
             self._log(f"odd tile request {idx} {x},{y} {w}x{h}; sending nothing")
             return self._map_header(idx, ox + x, oy + y, x, y, 0, 0)
+        area = (ox + x, oy + y, ox + x + w, oy + y + h)
+        if hasattr(self.source, "ready") and not self.source.ready(*area) and len(self._stale) < 64:
+            self._stale.append(area)
         data = maps.encode_tile(self.source.render(ox + x, oy + y, w, h), w, h)
         return self._map_header(idx, ox + x, oy + y, x, y, w, h, len(data)) + data

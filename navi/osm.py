@@ -436,7 +436,7 @@ def features(el: dict):
     elif tags.get("waterway") in WATERWAYS and tags.get("tunnel") in (None, "no"):
         yield feat(L_WATER, "line", lines[0], WATER, WATERWAYS[tags["waterway"]])
     elif tags.get("railway") in RAILWAYS:
-        if tags.get("tunnel") in (None, "no"):
+        if tags.get("tunnel") in (None, "no") and "service" not in tags:   # no sidings or yards
             yield feat(L_RAIL, "line", lines[0], RAIL_A, 2)
     elif "highway" in tags:
         style = ROADS.get(tags["highway"].removesuffix("_link"))

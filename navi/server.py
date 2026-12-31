@@ -19,14 +19,14 @@ import subprocess
 import sys
 import time
 
-from . import font, geo, maps, nitrofs, osm, planner
+from . import areas, audio, font, geo, maps, nitrofs, osm, planner
 from .emulator import NaviEmulator
 
 DS_NAME = "NDSinCAR"
 
 
 def serve(sock: socket.socket, logfile, source=None, drive=None, start=None, trip=None,
-          area_code=None) -> None:
+          area_code=None, lookup=None, sound=None) -> None:
     """Pump one connection until it closes."""
     def log(line: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -35,7 +35,8 @@ def serve(sock: socket.socket, logfile, source=None, drive=None, start=None, tri
             logfile.write(f"{stamp} {line}\n")
             logfile.flush()
 
-    emu = NaviEmulator(sock.sendall, log, source=source, drive=drive, trip=trip)
+    emu = NaviEmulator(sock.sendall, log, source=source, drive=drive, trip=trip, areas=lookup,
+                       sound=sound)
     if start:
         emu.state.lat, emu.state.lon = start
     if area_code:
@@ -109,8 +110,13 @@ def main() -> int:
                     help="with --osm: download missing areas while running (sends the area to the Overpass server)")
     ap.add_argument("--gui", type=int, metavar="PORT", nargs="?", const=8600,
                     help="serve the trip planner page on http://127.0.0.1:PORT/ (default 8600)")
+    ap.add_argument("--sound-player", metavar="COMMAND",
+                    help="play the game's sound by piping it to this program as raw 16-bit mono "
+                         "samples at 11000 Hz, e.g. \"aplay -q -f S16_LE -r 11000 -c 1\"")
+    ap.add_argument("--sound-file", metavar="WAV", help="also write the game's sound to this WAV file")
     ap.add_argument("--area-code", type=int, metavar="JIS",
-                    help="municipality code reported to the game (default 26107, Kyoto Minami-ku, with --rom)")
+                    help="municipality code reported to the game, fixed. Default: looked up from the\n"
+                         "car's position with --osm --osm-fetch, else 26107 (Kyoto Minami-ku) with --rom")
     ap.add_argument("--lat", type=float, help="vehicle latitude in degrees (until GPS is wired in)")
     ap.add_argument("--lon", type=float, help="vehicle longitude in degrees")
     args = ap.parse_args()
@@ -148,6 +154,16 @@ def main() -> int:
     logfile = open(args.log, "a", encoding="utf-8") if args.log else None
     area_code = args.area_code or (26107 if args.rom and not args.osm else None)
 
+    lookup = None           # the place name follows the car when we may ask where it is
+    if args.rom and args.osm and args.osm_fetch and not args.area_code:
+        lookup = areas.AreaLookup(args.rom, os.path.join(args.data, "areas.json"))
+
+    sound = audio.Sound()   # the planner page can always listen; the rest is optional
+    if args.sound_player:
+        sound.play_with(args.sound_player)
+    if args.sound_file:
+        sound.record(args.sound_file)
+
     trip = None
     if args.gui:
         trip = planner.Trip()
@@ -165,7 +181,7 @@ def main() -> int:
         trip.load(os.path.join(args.data, "trip-osm.json" if args.osm else "trip.json"))
         if trip.points and hasattr(view, "prefetch_route"):
             view.prefetch_route(trip.points)
-        planner.start(trip, view, palette, origin, tile, args.gui, bounded=not args.osm)
+        planner.start(trip, view, palette, origin, tile, args.gui, bounded=not args.osm, sound=sound)
         print(f"trip planner: http://127.0.0.1:{args.gui}/", flush=True)
 
     if args.tcp:
@@ -173,7 +189,7 @@ def main() -> int:
         print(f"waiting for a simulated DS on 127.0.0.1:{args.tcp}", flush=True)
         while True:
             conn, _ = srv.accept()
-            serve(conn, logfile, source, drive, start, trip, area_code)
+            serve(conn, logfile, source, drive, start, trip, area_code, lookup, sound)
             if args.once:
                 return 0
 
@@ -187,7 +203,7 @@ def main() -> int:
         else:
             sock = connect_bt(addr, args.channel)
             if sock:
-                serve(sock, logfile, source, drive, start, trip, area_code)
+                serve(sock, logfile, source, drive, start, trip, area_code, lookup, sound)
                 if args.once:
                     return 0
         time.sleep(3)  # the DS only listens while it is on a connecting screen

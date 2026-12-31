@@ -89,7 +89,7 @@ whether it validates them on receive is **(unverified)** — echo them.
 | 16 | `ts` | SD_TxStream | s8, 3 pad, s32, then stream data |
 | 17 | `tp` | SD_SetTrackProp | 9 × s8, 3 pad, s32, s32 (20) |
 | 18 | `rt` | RM_Route | s8, u8, 2 pad, Location (12) |
-| 19 | `rp` | RM_GetTourPoint | none |
+| 19 | `rp` | RM_GetTourPoint | none; reply is the route, see "Route guidance" under Findings |
 | 20 | `dc` | ? | |
 | 21 | `pi` | PS_PoiSearch | s32 + variable |
 | 22 | `pl` | PS_PoiGetList | s16, s16 (4) |
@@ -130,11 +130,23 @@ decoded yet. The common shape is fixed fields, an s32 length, then raw data.
 Sent by the navi without a request. Any sequence number is accepted. 48 bytes
 of fixed fields, then two byte strings:
 
-Location (vehicle), u16, u16 municipality code (JIS, prefecture × 1000 + city;
-must be non-zero or the DS abandons the connection after 10 s), s32,
-u32 heading in degrees, s16 speed, s16,
-s8, s8, s8, s8, s16, s16, Location,
-s32 *len1*, s32 *len2*, *len1* bytes, *len2* bytes.
+| Field | Meaning |
+|---|---|
+| Location | Vehicle position |
+| u16 | Unknown |
+| u16 | Municipality code (JIS, prefecture × 1000 + city). Must be non-zero or the DS abandons the connection after 10 s. The game names the place from `/message/Japanese/AreaName.bin` and reacts to a change of prefecture |
+| s32 | Unknown |
+| u32 | Metres left to the destination. The goal gauge shows this against its value when the destination was first seen |
+| s16 | Heading, degrees clockwise from north |
+| s16 | Speed; the game only tests `> 12` for "moving" and measures speed itself |
+| s8 | Non-zero: the DS ends the session (`fi`) and reports the link lost |
+| s8 | Non-zero: the DS stops streaming its sound (`sub_20C6380`) |
+| s8 | Non-zero: route guidance is on. The DS then fetches the route with `rp` |
+| s8 | Unknown (script variable 0x2F0F) |
+| s16 | Script variable 0x2F0E. Setting it to 1 was followed by a quiz, seen once |
+| s16 | Route and map revision. A change makes the DS load its map again and fetch the route again |
+| Location | Destination; zeros for none |
+| s32, s32 | *len1*, *len2*, then that many bytes each |
 
 The DS copies each string into a **48-byte buffer with no bounds check**; never
 send more than 48 bytes in either.
@@ -204,10 +216,10 @@ Decoding `rommap_kyoto.bin` with `navi/ccrle.py` gives a clean street map
 
 ## 5a. Still to do
 
-- `ns` and `gs` data blobs, `ol` overlays, route and place-search replies.
-- The remaining `ps` fields.
-- A real map source (the emulator has a test pattern and the cartridge's
-  sample map).
+- `ns` and `gs` data blobs, `ol` overlays, place-search replies.
+- `rt`: the game asking the navi to route to a place. Its reply is a RESULT and the game
+  takes only 1 as success; what the two leading bytes of the request mean is not known.
+- The three unknown `ps` fields.
 - Which requests the game sends after connecting and in what order — easiest
   to get from a capture with a real cartridge (`data/capture.log`).
 - Confirm everything against a real cartridge.
@@ -271,10 +283,7 @@ Load address `0x02000000` (ARM9), overlay 0 at `0x0214AF20`.
 - **Map requests seen in driving mode**: 512x32 strips to fill the area, 16x512 columns
   and 512x16 rows while scrolling, and a two-entry `mm` (body 28 bytes) with map index 2.
 - **Periodic status, corrected** (game side: `sub_20A95CC` unpacks, `sub_20AF5F4` consumes):
-  Location, u16, u16 municipality code, s32, u32 (unused by the code read so far),
-  **s16 heading** in degrees clockwise from north, **s16 speed** (the game only tests
-  `> 12` for "moving"), s8 x4, s16 x2, Location, two string lengths. The third s8 is
-  tested `== 0` and the fourth `!= 0` by UI code; meaning unknown.
+  the field table in section 4 is the current reading.
 - **The speedometer is computed by the DS**, every frame, from the last ten position
   changes: `3600 x sum(metres) / sum(ms)`, where each step is
   `floor(isqrt(dx^2+dy^2) x 2000/1024)` in map pixels. Whole-metre truncation means a
@@ -283,14 +292,30 @@ Load address `0x02000000` (ARM9), overlay 0 at `0x0214AF20`.
   40 km/h, with the status itself sent 10 times a second). No change for 300 frames
   resets the speed to 0. The car's map position is the mean of the last 128 frames.
 - Status fields the game's scripts can test: wire speed (variable 0x2F0D), the first s16
-  after the four s8 (0x2F0E) and the fourth s8 (0x2F0F). The second s16 is a map
-  generation number: a change makes the map view reload. The second Location is compared
-  against a stored value by the route gauge code; it may be the destination.
+  after the four s8 (0x2F0E) and the fourth s8 (0x2F0F).
 - `tools/game_memory.py` reads the running melonDS's main RAM (`game_memory.live()`); the navi object is
   at `[[0x20AE18C]+20]`, its status copy at +3600, speed at +27392, target at +27396.
 - **Send queue**: the game queues outgoing messages 16 deep (`sub_20A687C`) and drops a
   message when the queue is full, then waits on its reply. Anything that stops the DS
   transmitting (no RFCOMM credits, late Number-Of-Completed-Packets) shows up as lost
   requests and a stalled game.
-- **Goal gauge**: no `ns`/`gs`/route request has been seen from the game in driving mode,
-  and no status field feeds the "G" gauge in the code read so far.
+- **Route guidance** (found 2026-12-31 by setting status fields one at a time):
+  with the guidance flag set the game sends `rp` (RM_GetTourPoint, `sub_20B3094`). Reply:
+  Location (start), s16 (unused), s16 *count* (at most 16), then *count* x (Location,
+  s32 unused). The game joins start and points into a polyline (`sub_2069480`), finds its
+  own sightseeing spots within their radius of it (`sub_2069028`) and announces each when
+  the car is within 500 m of it along the route (`sub_20692D4`). It asks again every
+  1 to 180 s depending on route length, and at once when the revision changes.
+- **Goal gauge**: the trip record at `0x0213199C + 9280` keeps the destination (+12),
+  the metres left when it was first seen (+4), the metres left now (+8) and a percentage
+  (+28). A new destination resets it (`sub_203C5BC`).
+- **Sound**: `tp` for track 1 starts a stream and `ts` carries it: s8 track, 3 pad, s32
+  length, then IMA ADPCM, mono, high nibble first, 11000 Hz, no block headers, predictor
+  reset at each `tp` (encoder `sub_20D1534`; rate from `sub_20D1A0C`, 11 samples per
+  ms). About 33 blocks of 240 bytes arrive before the `py` that starts playback. Tracks 0
+  and 2 play files named in `ls` (`S-MUSIC6.MAD`, `E-KET01.MAD`; 100 names in the ARM9)
+  that are stored on the navi.
+- `tools/melonds_window.py` takes screenshots of melonDS and taps its touch screen, and
+  the planner's `/control` action `probe` forces status fields
+  (`{"action": "probe", "fields": {"b1": 1}}`; names in `emulator.periodic_status`), which
+  is how the fields above were found.

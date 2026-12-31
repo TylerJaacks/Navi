@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import queue
 import re
 import struct
 import threading
@@ -19,7 +20,7 @@ import urllib.request
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import geo
+from . import audio, geo
 
 TILE = 256                           # planner map tile, world pixels
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
@@ -33,6 +34,8 @@ class Trip:
         self._lock = threading.Lock()
         self.points: list[tuple[float, float]] = []     # world pixels
         self.speed = 40.0                               # km/h
+        self.probe: dict = {}       # status fields forced for experiments (/control action "probe")
+        self.revision = 0           # goes up whenever the route changes
         self.loop = False
         self.mode = "demo"          # "demo": replay the cartridge's drive; "trip": follow points
         self.running = False
@@ -80,6 +83,8 @@ class Trip:
                        and self._seg >= len(self.points) - 1
                        and new[:len(self.points)] == self.points)
             was_running = self.running
+            if new != self.points:
+                self.revision += 1
             self.points = new
             if speed is not None:
                 self.speed = max(0.0, min(180.0, float(speed)))
@@ -124,12 +129,34 @@ class Trip:
     def place(self, x: float, y: float) -> None:
         """Put the car down at a world pixel, parked, with no route."""
         with self._lock:
+            if self.points:
+                self.revision += 1
             self.points, self.mode, self.running = [], "trip", False
             self._seg, self._along = 0, 0.0
             self.pos, self.now_speed = (float(x), float(y)), 0
             self._save()
 
     # -- from the emulator ---------------------------------------------------
+    def guidance(self, limit: int = 16):
+        """The route as the navi would guide it: (start, [points to pass, ending at the goal],
+        metres still to drive).
+
+        None when there is no route to follow or the car has reached its end.  The game
+        takes at most 16 points, so a longer route is thinned out evenly, keeping the goal.
+        """
+        with self._lock:
+            if self.mode != "trip" or len(self.points) < 2:
+                return None
+            if self._seg >= len(self.points) - 1 and not self.loop:
+                return None
+            ahead = self.points[1:]
+            if len(ahead) > limit:
+                step = (len(ahead) - 1) / (limit - 1)
+                ahead = [ahead[round(i * step)] for i in range(limit)]
+            left = math.dist(self.pos or self.points[0], self.points[min(self._seg + 1, len(self.points) - 1)])
+            left += sum(math.dist(a, b) for a, b in zip(self.points[self._seg + 1:], self.points[self._seg + 2:]))
+            return self.points[0], ahead, left * geo.METRES_PER_PIXEL
+
     def advance(self, dt: float):
         """Move the car; returns (x, y, heading, speed) in trip mode, None in demo mode."""
         with self._lock:
@@ -239,7 +266,8 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:1
 <div class="row" style="margin-bottom:10px"><button id="start" class="go">Start</button><button id="pause" class="stop">Pause</button></div>
 <div class="row" style="margin-bottom:12px"><button id="restart">Back to start</button><button id="demo">Demo drive</button></div>
 <label>Speed <input id="speed" type="range" min="5" max="120" step="5" value="40"><span id="speedv" style="min-width:64px;text-align:right">40 km/h</span></label>
-<label style="margin-top:8px"><input id="loop" type="checkbox"> Loop the route</label></section>
+<label style="margin-top:8px"><input id="loop" type="checkbox"> Loop the route</label>
+<label style="margin-top:8px"><input id="sound" type="checkbox"> Play the game's sound here</label></section>
 <section><h2>Route</h2>
 <dl><dt>Waypoints</dt><dd id="n">0</dd><dt>Length</dt><dd id="len">0 m</dd><dt>Time at speed</dt><dd id="eta">–</dd></dl>
 <div class="row" style="margin-top:12px"><button id="undo">Undo point</button><button id="clear">Clear</button><button id="center">Find car</button></div></section>
@@ -301,6 +329,7 @@ stage.addEventListener('pointerup',e=>{if(drag&&!drag.moved){const r=stage.getBo
 stage.addEventListener('wheel',e=>{e.preventDefault();const r=stage.getBoundingClientRect(),sx=e.clientX-r.left,sy=e.clientY-r.top,w=toWorld(sx,sy);
  view.z=Math.max(info.bounded?.4:.5,Math.min(6,view.z*(e.deltaY<0?1.2:1/1.2)));view.x=w[0]-info.x0-sx/view.z;view.y=w[1]-info.y0-sy/view.z;dirty=true},{passive:false});
 $('speed').oninput=()=>{$('speedv').textContent=$('speed').value+' km/h';routeStats();api('/control',{action:'set',speed:+$('speed').value,loop:$('loop').checked})};
+let player=null;$('sound').onchange=()=>{if(player){player.pause();player.src='';player=null}if($('sound').checked){player=new Audio('/sound.wav?'+Date.now());player.play().catch(()=>{$('sound').checked=false})}};
 $('loop').onchange=()=>api('/control',{action:'set',speed:+$('speed').value,loop:$('loop').checked});
 $('start').onclick=()=>api('/control',{action:'start',speed:+$('speed').value,loop:$('loop').checked}).then(poll);
 $('pause').onclick=()=>api('/control',{action:'pause'}).then(poll);
@@ -339,7 +368,7 @@ def find_place(query: str) -> dict:
 
 
 def start(trip: Trip, source, palette, origin: tuple[int, int], size: tuple[int, int], port: int,
-          bounded: bool = True):
+          bounded: bool = True, sound=None):
     """Serve the planner page in a background thread; returns the HTTP server.
 
     A bounded map is one fixed window (the cartridge's sample map); otherwise the page
@@ -379,6 +408,28 @@ def start(trip: Trip, source, palette, origin: tuple[int, int], size: tuple[int,
             self.end_headers()
             self.wfile.write(body)
 
+        def _sound(self) -> None:
+            """The game's sound as a WAV that never ends, with silence while the game is quiet."""
+            listener = sound.listen()
+            quiet = bytes(2 * (audio.RATE // 5))
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(audio.wav_header())
+                while True:
+                    try:
+                        block = listener.get(timeout=0.2)
+                    except queue.Empty:
+                        block = quiet
+                    self.wfile.write(block)
+                    self.wfile.flush()
+            except OSError:
+                pass                        # the page was closed
+            finally:
+                sound.leave(listener)
+
         def _json(self, obj) -> None:
             self._send(200, "application/json", json.dumps(obj).encode())
 
@@ -386,6 +437,8 @@ def start(trip: Trip, source, palette, origin: tuple[int, int], size: tuple[int,
             path = self.path.split("?")[0]
             if path == "/":
                 self._send(200, "text/html; charset=utf-8", PAGE.encode())
+            elif path == "/sound.wav" and sound is not None:
+                self._sound()
             elif path == "/info":
                 self._json({"x0": x0, "y0": y0, "w": w, "h": h, "bounded": bounded})
             elif path == "/state":
@@ -425,6 +478,10 @@ def start(trip: Trip, source, palette, origin: tuple[int, int], size: tuple[int,
                         self._json(find_place(str(data.get("q", ""))))
                     except OSError as exc:
                         self._json({"error": f"Search failed ({exc})"})
+                    return
+                elif self.path == "/control" and data.get("action") == "probe":
+                    trip.probe = {str(k): int(v) for k, v in (data.get("fields") or {}).items()}
+                    self._json({"probe": trip.probe})
                     return
                 elif self.path == "/control" and data.get("action") == "place":
                     trip.place(float(data["x"]), float(data["y"]))

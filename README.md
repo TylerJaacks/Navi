@@ -24,8 +24,15 @@ and the `.gitignore` keeps ROMs and everything extracted from them out of it.
 Works, in melonDS on a PC:
 
 - Navi registration (pairing, service discovery, serial link) and the game's save.
-- Driving mode: place name, speedometer, the scrolling map, and the car following a
-  planned route or the drive recorded on the cartridge.
+- Driving mode: speedometer, the scrolling map, and the car following a planned route
+  or the drive recorded on the cartridge.
+- The place name on the top screen follows the car (with real maps), and the game reacts
+  to it: a new guide greets you when you cross into another prefecture.
+- Route guidance: a route drawn in the planner is given to the game as the navi's
+  destination. The game shows its goal gauge and its guide announces sightseeing spots
+  as you come up to them.
+- The guide's voice: the sound the DS streams to the navi can be heard in the planner
+  page, sent to a player program, or saved as a WAV file.
 - Maps from the cartridge's built-in sample, or real ones from OpenStreetMap drawn in
   the game's palette and lettered with the cartridge's font.
 
@@ -34,9 +41,11 @@ Not done:
 - Nothing has been run on a Raspberry Pi or against a real cartridge. `navi/pi_agent.py`
   and `navi.server --bt` were written before the real pairing flow was known (the DS
   connects to the navi, not the other way round) and need reworking.
-- Audio (the game streams sound to the navi's speakers; it is accepted and discarded).
-- Destinations, route guidance, place search, favourites: answered with placeholders.
-- The place name on the top screen is fixed (`--area-code`), not looked up.
+- Music and sound effects. The game only names them (`S-MUSIC1.MAD` and so on); the
+  files live on the real navi and are not on the cartridge.
+- A destination chosen in the game (it asks the navi to route there), place search,
+  favourites: answered with placeholders.
+- Planner routes are straight lines between your waypoints, not along roads.
 - The Android Auto / CarPlay display.
 
 ## Requirements
@@ -58,12 +67,15 @@ what the DS would draw to `view.png`. Leave out `--rom` for a test pattern.
 
 ## Build melonDS with the cartridge's Bluetooth chip
 
-The patch is against melonDS commit `068ef39083b4983819ee4ee25c748ff4be59f049`.
+melonDS is a submodule in `melonDS/` (a fork, branch `Kuruma_de_DS`). Fetch it and put
+the Bluetooth changes on top:
 
-    git clone https://github.com/melonDS-emu/melonDS.git
+    git submodule update --init
     cd melonDS
-    git checkout 068ef39083b4983819ee4ee25c748ff4be59f049
     git apply ../melonds-patch/kuruma-bt.patch
+
+The branch is still plain melonDS at commit `068ef39083b4983819ee4ee25c748ff4be59f049`;
+once the changes are committed to it, the `git apply` step goes away.
 
 Then build it as melonDS's own `BUILD.md` describes for your system, for example:
 
@@ -100,7 +112,7 @@ itself in under a minute.
 
 Everything written while running goes in `data/`, which git ignores: the capture log
 (`capture.log`), saved routes (`trip.json`, `trip-osm.json`), downloaded maps
-(`mapcache/`) and, if you point melonDS there as above, the game's save
+(`mapcache/`), looked-up place codes (`areas.json`) and, if you point melonDS there as above, the game's save
 (`bt_flash.bin`). Delete the folder to start clean; `--data DIR` puts it elsewhere.
 
 ## Trip planner
@@ -109,6 +121,23 @@ Everything written while running goes in `data/`, which git ignores: the capture
 waypoints, set a speed and press Start: the emulator reports the car moving along that
 line and the game follows it. "Demo drive" replays the drive recorded on the cartridge.
 The route is remembered between runs.
+
+While a route is set, the game is told the navi is guiding to its last point: the top
+screen shows the goal gauge, and the guide talks about the game's sightseeing spots near
+the route as the car approaches them. Tick "Play the game's sound here" to hear the
+guide in the browser.
+
+## Sound
+
+The DS sends its guide's speech to the navi as it goes. Besides the planner page:
+
+    python -m navi.server ... --sound-player "aplay -q -f S16_LE -r 11000 -c 1"
+    python -m navi.server ... --sound-file data/sound.wav
+
+`--sound-player` pipes raw samples (16-bit, mono, 11000 Hz) into any program that plays
+them, which is how a Raspberry Pi would feed the car's speakers. The player has not been
+tried on a Pi; the WAV file and the browser stream have been checked for format and
+length, not by ear.
 
 ## Real maps
 
@@ -126,6 +155,11 @@ map centre" moves the car there.
 
 With `--rom`, names are lettered on the map in the cartridge's own font: districts,
 stations, parks, schools, temples and the like.
+
+With `--osm-fetch` the emulator also asks the Overpass server which prefecture, city and
+ward the car is in (once per ~250 m square, remembered in `data/areas.json`) and reports
+the matching code from the game's own list, so the top screen names the right place.
+`--area-code` fixes it instead.
 
 Both services are free and shared: the emulator spaces its requests out, so a large new
 area fills in slowly. Map data (c) OpenStreetMap contributors, ODbL.
@@ -147,6 +181,7 @@ The script prints the dump's CRC32; everything here was worked out from `70E0BE3
 | `tools/game_memory.py` | Read the running game's memory in melonDS (Windows only) |
 | `tools/view_font.py` | Print glyphs from the cartridge's fonts |
 | `tools/render_rom_map.py` | Draw the cartridge's sample map to a PNG; checks the tile codec |
+| `tools/melonds_window.py` | Screenshot the melonDS window, tap its touch screen, press buttons (Windows only) |
 
 ## Layout
 
@@ -160,10 +195,13 @@ The script prints the dump's CRC32; everything here was worked out from `70E0BE3
 | `navi/maps.py`, `navi/geo.py` | Built-in map sources and the game's coordinate maths |
 | `navi/osm.py` | OpenStreetMap map source |
 | `navi/font.py` | Reads the cartridge's kanji fonts |
+| `navi/areas.py` | Which municipality the car is in, as the game's place-name code |
+| `navi/audio.py` | Decodes the sound the DS streams to the navi |
 | `navi/planner.py` | Trip planner page and the virtual car |
 | `navi/nitrofs.py` | Reads files out of a ROM dump |
 | `navi/fake_ds.py` | Simulated DS for testing |
 | `navi/pi_agent.py` | Makes a Pi discoverable as a car navi (untested) |
+| `melonDS/` | melonDS, as a submodule |
 | `melonds-patch/` | The melonDS changes, and a standalone test for the chip |
 | `tools/` | Reverse-engineering helpers, listed above |
 | `rom/` | Your ROM dump goes here; `rom/extracted/` is what `extract_rom.py` writes |

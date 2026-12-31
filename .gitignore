@@ -10,8 +10,8 @@
 *.nam
 *.til
 
-# melonDS is its own repository; our changes are in melonds-patch/.
-/melonDS/
+# melonDS is a submodule (our fork). An old working copy kept beside it stays out.
+/melonDS-backup/
 
 # Everything written while running: capture log, saved routes, downloaded maps, the game's save
 /data/*

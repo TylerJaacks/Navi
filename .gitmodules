@@ -1,0 +1,4 @@
+[submodule "melonDS"]
+	path = melonDS
+	url = git@github.com:TylerJaacks/melonDS.git
+	branch = Kuruma_de_DS
